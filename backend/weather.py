@@ -29,6 +29,8 @@ DEFAULT_NY = 127
 # 오류 메시지는 상수로 모아 둡니다.
 MSG_KMA_REQUEST_FAILED = "기상청 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요."
 MSG_KMA_RESPONSE_INVALID = "기상청 응답을 읽지 못했어요. 인증키와 좌표를 확인해 주세요."
+MSG_KMA_AUTH_FAILED = "기상청 인증키가 거절됐어요. KMA_SERVICE_KEY 값과 활용 신청 상태를 확인해 주세요."
+DEFAULT_LOCATION_NAME = "서울"
 
 # 강수형태(PTY) 코드를 사람이 읽을 수 있는 말로 바꿉니다.
 PRECIPITATION_LABELS = {
@@ -81,9 +83,16 @@ def fetch_current_weather(service_key, nx, ny, now):
     try:
         response = requests.get(KMA_URL, params=params, timeout=KMA_TIMEOUT_SECONDS)
         response.raise_for_status()
-    except requests.RequestException:
-        logger.exception("기상청 API 연결 실패")
-        raise KmaError(MSG_KMA_REQUEST_FAILED)
+    except requests.HTTPError as error:
+        # 로그에는 상태 코드만 남깁니다. 오류 문장과 주소에는 인증키가 들어 있을 수 있어 그대로 기록하지 않습니다.
+        status_code = getattr(error.response, "status_code", None)
+        logger.error("기상청 API HTTP 오류 (상태 코드 %s)", status_code)
+        if status_code in (401, 403):
+            raise KmaError(MSG_KMA_AUTH_FAILED) from None
+        raise KmaError(MSG_KMA_REQUEST_FAILED) from None
+    except requests.RequestException as error:
+        logger.error("기상청 API 연결 실패 (%s)", type(error).__name__)
+        raise KmaError(MSG_KMA_REQUEST_FAILED) from None
 
     try:
         body = response.json()["response"]
@@ -133,9 +142,31 @@ def make_demo_weather(location_name, now):
     }
 
 
+def make_cache_weather(cached_row, location_name):
+    """DB에 저장된 최근 기록으로 화면용 값을 만듭니다. source는 "cache"이고, observed_at은 원래 관측 시각입니다.
+
+    저장된 기록에는 습도, 풍속, 강수형태가 없으므로 None으로 둡니다.
+    """
+    return {
+        "location": location_name,
+        "temperature": float(cached_row["temperature"]),
+        "humidity": None,
+        "wind_speed": None,
+        "precipitation_code": None,
+        "condition": cached_row["condition"],
+        "observed_at": cached_row["timestamp"],
+        "source": "cache",
+    }
+
+
+def get_location_name():
+    """화면에 보여 줄 지역 이름을 환경 변수에서 읽습니다. 없으면 기본값을 씁니다."""
+    return os.getenv(ENV_LOCATION_NAME, DEFAULT_LOCATION_NAME)
+
+
 def get_current_weather():
     """설정을 읽고 실제 기상청 데이터 또는 데모 데이터를 돌려줍니다."""
-    location_name = os.getenv(ENV_LOCATION_NAME, "서울")
+    location_name = get_location_name()
     service_key = os.getenv(ENV_SERVICE_KEY, "").strip()
     now = datetime.now(KST)
 

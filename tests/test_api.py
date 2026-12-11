@@ -4,6 +4,7 @@
 실행: python3 -m unittest -v  (myAISky 폴더에서)
 """
 
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -36,11 +37,15 @@ class ApiTest(unittest.TestCase):
         # DB_PATH를 임시 파일로 바꿔야 lifespan(init_db)과 저장·조회가 모두 임시 파일을 씁니다.
         self._db_patch = mock.patch.object(database, "DB_PATH", self.db_path)
         self._db_patch.start()
+        # 테스트 중에는 10분 스케줄러가 돌지 않도록 끕니다(실제 기상청 호출과 DB 저장을 막기 위해서입니다).
+        self._env_patch = mock.patch.dict(os.environ, {"SCHEDULER_ENABLED": "0"})
+        self._env_patch.start()
         self.client = TestClient(main.app, raise_server_exceptions=False)
         self.client.__enter__()  # 시작 이벤트(lifespan)를 실행해 테이블을 만듭니다.
 
     def tearDown(self):
         self.client.__exit__(None, None, None)
+        self._env_patch.stop()
         self._db_patch.stop()
         self._temp_dir.cleanup()
 
@@ -119,6 +124,53 @@ class ApiTest(unittest.TestCase):
             response = self.client.get("/api/weather")
         self.assertEqual(response.status_code, 502)
         self.assertEqual(response.json(), {"detail": weather.MSG_KMA_REQUEST_FAILED})
+
+    def test_kma_403_with_saved_log_falls_back_to_cache(self):
+        # 기상청이 403을 돌려주면 DB의 가장 최근 기록을 source "cache"로 보여 줍니다.
+        database.insert_weather_log(12.5, "비", "2026-12-11 09:00:00", db_path=self.db_path)
+        latest_id = database.insert_weather_log(10.0, "강수 없음", "2026-12-11 10:00:00", db_path=self.db_path)["id"]
+        with self.forbidden_kma():
+            response = self.client.get("/api/weather")
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["source"], "cache")
+        self.assertEqual(body["observed_at"], "2026-12-11 10:00:00")  # 원래 관측 시각을 그대로 둡니다.
+        self.assertEqual(body["temperature"], 10.0)
+        self.assertEqual(body["condition"], "강수 없음")
+        self.assertEqual(body["id"], latest_id)
+        self.assertIsNone(body["humidity"])
+        self.assertIsNone(body["wind_speed"])
+        self.assertIsNone(body["precipitation_code"])
+        # 캐시 응답은 새로 저장하지 않으므로 기록 개수가 그대로입니다.
+        self.assertEqual(len(self.client.get("/api/weather/logs").json()["logs"]), 2)
+
+    def test_kma_403_without_saved_log_returns_502_auth_message(self):
+        # 캐시도 없으면 기존처럼 502와 한국어 메시지를 돌려줍니다.
+        with self.forbidden_kma():
+            response = self.client.get("/api/weather")
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.json(), {"detail": weather.MSG_KMA_AUTH_FAILED})
+        self.assertNotIn("serviceKey", response.text)
+
+    def test_kma_failure_with_cache_uses_cache_source(self):
+        database.insert_weather_log(8.0, "비", "2026-12-11 08:00:00", db_path=self.db_path)
+        with mock.patch.object(weather, "get_current_weather", side_effect=weather.KmaError(weather.MSG_KMA_REQUEST_FAILED)):
+            body = self.client.get("/api/weather").json()
+        self.assertEqual(body["source"], "cache")
+        self.assertEqual(body["observed_at"], "2026-12-11 08:00:00")
+
+    def forbidden_kma(self):
+        """인증키 env를 설정하고 기상청이 403을 돌려주는 상황을 만듭니다. 실제 네트워크는 쓰지 않습니다."""
+        env = {
+            weather.ENV_SERVICE_KEY: "test-key-not-real",
+            weather.ENV_LOCATION_NAME: "서울",
+        }
+        forbidden = mock.Mock(status_code=403)
+        forbidden.raise_for_status.side_effect = weather.requests.HTTPError("403 Forbidden", response=forbidden)
+        stack = mock.patch.dict(os.environ, env)
+        stack.start()
+        self.addCleanup(stack.stop)
+        return mock.patch.object(weather.requests, "get", return_value=forbidden)
 
     def test_unexpected_error_returns_generic_500_without_internals(self):
         with mock.patch.object(weather, "get_current_weather", side_effect=RuntimeError("secret path /etc/x")):

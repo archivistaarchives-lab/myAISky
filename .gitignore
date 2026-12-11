@@ -6,3 +6,5 @@ __pycache__/
 *.db-journal
 *.db-wal
 *.db-shm
+# 서버 실행 로그
+*.log

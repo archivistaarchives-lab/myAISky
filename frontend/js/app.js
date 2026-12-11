@@ -3,6 +3,20 @@ const MAX_TREND_POINTS = 12;
 const MSG_NETWORK = "서버와 연결할 수 없습니다. 서버가 켜져 있는지 확인해 주세요.";
 const MSG_LOAD_FAILED = "날씨 데이터를 불러오지 못했어요.";
 const MSG_NEED_SYNC = "먼저 데이터 동기화를 실행해 주세요.";
+const SOURCE_LABEL_KMA = "Korea Meteorological Administration (KMA)";
+const SOURCE_LABEL_DEMO = "데모 데이터";
+const SOURCE_LABEL_CACHE = "저장된 기록 (기상청 연결 실패)";
+
+/** 서버가 준 source 값을 화면에 보여 줄 출처 이름으로 바꿉니다. 데모와 캐시 데이터는 KMA 실데이터로 표시하지 않습니다. */
+function sourceLabel(source) {
+  if (source === "demo") {
+    return SOURCE_LABEL_DEMO;
+  }
+  if (source === "cache") {
+    return SOURCE_LABEL_CACHE;
+  }
+  return SOURCE_LABEL_KMA;
+}
 
 const trendHistory = [];
 let latestWeather = null;
@@ -64,17 +78,26 @@ function conditionIcon(precipitationCode) {
 function renderWeather(weather) {
   latestWeather = weather;
   document.getElementById("stat-temperature").textContent = `${weather.temperature.toFixed(1)}°C`;
-  document.getElementById("stat-humidity").textContent = `${Math.round(weather.humidity)}%`;
-  document.getElementById("stat-wind").textContent = `${weather.wind_speed.toFixed(1)} m/s`;
+  // 캐시 응답에는 습도와 풍속이 없으므로(null) 대시(-)로 보여 줍니다.
+  document.getElementById("stat-humidity").textContent =
+    weather.humidity == null ? "-" : `${Math.round(weather.humidity)}%`;
+  document.getElementById("stat-wind").textContent =
+    weather.wind_speed == null ? "-" : `${weather.wind_speed.toFixed(1)} m/s`;
   document.getElementById("stat-condition").textContent = `${conditionIcon(weather.precipitation_code)} ${weather.condition}`;
   document.getElementById("weather-meta").textContent =
     `${weather.location} · 관측 기준 ${weather.observed_at}`;
   document.getElementById("source-note").textContent =
     weather.source === "demo"
       ? "데이터 출처: 데모 데이터 (KMA_SERVICE_KEY를 설정하면 기상청 실데이터를 사용합니다)"
-      : "데이터 출처: 기상청 초단기실황";
+      : weather.source === "cache"
+        ? `데이터 출처: ${SOURCE_LABEL_CACHE} · 관측 시각 ${weather.observed_at}`
+        : `데이터 출처: ${SOURCE_LABEL_KMA}`;
 
-  trendHistory.push({ time: weather.observed_at, temperature: weather.temperature });
+  // 같은 관측 시각은 추세선에 한 번만 찍습니다(캐시 값이 반복되어도 점이 겹치지 않게).
+  const lastPoint = trendHistory[trendHistory.length - 1];
+  if (!lastPoint || lastPoint.time !== weather.observed_at) {
+    trendHistory.push({ time: weather.observed_at, temperature: weather.temperature });
+  }
   if (trendHistory.length > MAX_TREND_POINTS) {
     trendHistory.shift();
   }
@@ -132,8 +155,8 @@ async function syncWeatherData() {
   try {
     const weather = await fetchWeather();
     renderWeather(weather);
-    const level = weather.source === "demo" ? "warn" : "ok";
-    appendLog(level, `동기화 완료: ${weather.temperature.toFixed(1)}°C, ${weather.condition} (${weather.source})`);
+    const level = weather.source === "kma" ? "ok" : "warn";
+    appendLog(level, `동기화 완료: ${weather.temperature.toFixed(1)}°C, ${weather.condition} (${sourceLabel(weather.source)})`);
   } catch (error) {
     appendLog("error", `동기화 실패: ${error.message}`);
   } finally {
@@ -159,10 +182,10 @@ function generateReport() {
       `지역: ${latestWeather.location}`,
       `관측 기준: ${latestWeather.observed_at}`,
       `현재 기온: ${latestWeather.temperature.toFixed(1)}°C`,
-      `습도: ${Math.round(latestWeather.humidity)}% / 풍속: ${latestWeather.wind_speed.toFixed(1)} m/s`,
+      `습도: ${latestWeather.humidity == null ? "-" : `${Math.round(latestWeather.humidity)}%`} / 풍속: ${latestWeather.wind_speed == null ? "-" : `${latestWeather.wind_speed.toFixed(1)} m/s`}`,
       `강수 상태: ${latestWeather.condition}`,
       `최근 ${temps.length}회 평균 기온: ${average.toFixed(1)}°C`,
-      `데이터 출처: ${latestWeather.source === "demo" ? "데모" : "기상청 초단기실황"}`,
+      `데이터 출처: ${sourceLabel(latestWeather.source)}`,
     ];
     output.textContent = lines.join("\n");
     output.hidden = false;

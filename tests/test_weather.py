@@ -115,6 +115,65 @@ class FetchCurrentWeatherTest(unittest.TestCase):
             weather.to_weather_payload(values, "서울", self.now, source="kma")
 
 
+SECRET_TEST_KEY = "SECRET-KEY-FOR-TEST-ONLY"
+
+
+class StatusErrorResponse:
+    """기상청이 401/403/500 같은 HTTP 오류 상태를 돌려줄 때를 흉내 냅니다.
+
+    실제 requests 오류 문장에는 요청 주소가 들어가고, 주소에는 serviceKey(인증키)가 들어갑니다.
+    그래서 오류 문장에도 가짜 인증키를 넣어 로그에 새지 않는지 확인합니다.
+    """
+
+    def __init__(self, status_code):
+        self.status_code = status_code
+
+    def raise_for_status(self):
+        message = f"{self.status_code} Error for url: {weather.KMA_URL}?serviceKey={SECRET_TEST_KEY}"
+        raise weather.requests.HTTPError(message, response=self)
+
+
+class ForbiddenKmaTest(unittest.TestCase):
+    """인증키 거절(403/401)과 인증 관련 결과 코드를 구분하고, 로그에 인증키가 남지 않는지 확인합니다."""
+
+    now = datetime(2026, 12, 11, 10, 45, tzinfo=KST)
+
+    def fetch_with_response(self, response):
+        with mock.patch.object(weather.requests, "get", return_value=response):
+            return weather.fetch_current_weather(SECRET_TEST_KEY, 60, 127, self.now)
+
+    def test_403_raises_auth_message(self):
+        with self.assertRaises(weather.KmaError) as context:
+            self.fetch_with_response(StatusErrorResponse(403))
+        self.assertEqual(context.exception.message, weather.MSG_KMA_AUTH_FAILED)
+
+    def test_401_raises_auth_message(self):
+        with self.assertRaises(weather.KmaError) as context:
+            self.fetch_with_response(StatusErrorResponse(401))
+        self.assertEqual(context.exception.message, weather.MSG_KMA_AUTH_FAILED)
+
+    def test_500_raises_request_failed_message(self):
+        with self.assertRaises(weather.KmaError) as context:
+            self.fetch_with_response(StatusErrorResponse(500))
+        self.assertEqual(context.exception.message, weather.MSG_KMA_REQUEST_FAILED)
+
+    def test_error_logs_do_not_contain_service_key(self):
+        with self.assertLogs("myAISky", level="ERROR") as captured:
+            with self.assertRaises(weather.KmaError):
+                self.fetch_with_response(StatusErrorResponse(403))
+        self.assertNotIn(SECRET_TEST_KEY, "\n".join(captured.output))
+
+    def test_cache_payload_marks_source_cache_and_keeps_observed_time(self):
+        cached_row = {"id": 7, "temperature": 9.5, "condition": "강수 없음", "timestamp": "2026-12-11 09:00:00"}
+        payload = weather.make_cache_weather(cached_row, "서울")
+        self.assertEqual(payload["source"], "cache")
+        self.assertEqual(payload["observed_at"], "2026-12-11 09:00:00")
+        self.assertEqual(payload["temperature"], 9.5)
+        self.assertIsNone(payload["humidity"])
+        self.assertIsNone(payload["wind_speed"])
+        self.assertIsNone(payload["precipitation_code"])
+
+
 class DemoWeatherTest(unittest.TestCase):
     """인증키가 없을 때 데모 데이터를 쓰는지 확인합니다."""
 
