@@ -1,0 +1,129 @@
+"""기상 데이터 처리 로직 테스트: 기준 시각, 기상청 응답 해석, 오류 처리를 확인합니다.
+
+실행: python3 -m unittest -v  (myAISky 폴더에서)
+"""
+
+import os
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_DIR))
+
+import app  # noqa: E402
+
+KST = timezone(timedelta(hours=9))
+
+
+def make_kma_json(result_code="00", items=None):
+    """기상청 응답 JSON 모양을 흉내 냅니다."""
+    if items is None:
+        items = [
+            {"category": "T1H", "obsrValue": "12.5"},
+            {"category": "REH", "obsrValue": "55"},
+            {"category": "WSD", "obsrValue": "2.3"},
+            {"category": "PTY", "obsrValue": "1"},
+        ]
+    return {
+        "response": {
+            "header": {"resultCode": result_code, "resultMsg": "NORMAL_SERVICE"},
+            "body": {"items": {"item": items}},
+        }
+    }
+
+
+class FakeResponse:
+    """requests.get 대신 돌려줄 가짜 응답입니다."""
+
+    def __init__(self, payload=None, json_error=False):
+        self._payload = payload
+        self._json_error = json_error
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        if self._json_error:
+            raise ValueError("JSON이 아님")
+        return self._payload
+
+
+class BaseDateTimeTest(unittest.TestCase):
+    """초단기실황 기준 시각 계산을 확인합니다."""
+
+    def test_before_40_minutes_uses_previous_hour(self):
+        now = datetime(2026, 12, 11, 10, 25, tzinfo=KST)
+        self.assertEqual(app.build_base_datetime(now), ("20261211", "0900"))
+
+    def test_after_40_minutes_uses_current_hour(self):
+        now = datetime(2026, 12, 11, 10, 45, tzinfo=KST)
+        self.assertEqual(app.build_base_datetime(now), ("20261211", "1000"))
+
+    def test_midnight_rolls_back_to_previous_day(self):
+        now = datetime(2026, 12, 11, 0, 10, tzinfo=KST)
+        self.assertEqual(app.build_base_datetime(now), ("20261210", "2300"))
+
+
+class FetchCurrentWeatherTest(unittest.TestCase):
+    """기상청 호출과 응답 해석을 확인합니다. 실제 네트워크는 쓰지 않습니다."""
+
+    now = datetime(2026, 12, 11, 10, 45, tzinfo=KST)
+
+    def test_parses_items_into_payload(self):
+        with mock.patch.object(app.requests, "get", return_value=FakeResponse(make_kma_json())):
+            values = app.fetch_current_weather("key", 60, 127, self.now)
+        payload = app.to_weather_payload(values, "서울", self.now, source="kma")
+        self.assertEqual(payload["temperature"], 12.5)
+        self.assertEqual(payload["humidity"], 55.0)
+        self.assertEqual(payload["wind_speed"], 2.3)
+        self.assertEqual(payload["precipitation_code"], "1")
+        self.assertEqual(payload["condition"], "비")
+        self.assertEqual(payload["observed_at"], "2026-12-11 10:45:00")
+        self.assertEqual(payload["source"], "kma")
+
+    def test_non_00_result_code_raises_kma_error(self):
+        bad = make_kma_json(result_code="30")
+        with mock.patch.object(app.requests, "get", return_value=FakeResponse(bad)):
+            with self.assertRaises(app.KmaError) as context:
+                app.fetch_current_weather("key", 60, 127, self.now)
+        self.assertEqual(context.exception.message, app.MSG_KMA_RESPONSE_INVALID)
+
+    def test_non_json_response_raises_kma_error(self):
+        # 인증키가 틀리면 기상청이 XML을 돌려주는 경우를 가정합니다.
+        with mock.patch.object(app.requests, "get", return_value=FakeResponse(json_error=True)):
+            with self.assertRaises(app.KmaError) as context:
+                app.fetch_current_weather("key", 60, 127, self.now)
+        self.assertEqual(context.exception.message, app.MSG_KMA_RESPONSE_INVALID)
+
+    def test_connection_failure_raises_kma_error(self):
+        import requests
+
+        with mock.patch.object(app.requests, "get", side_effect=requests.ConnectionError("끊김")):
+            with self.assertRaises(app.KmaError) as context:
+                app.fetch_current_weather("key", 60, 127, self.now)
+        self.assertEqual(context.exception.message, app.MSG_KMA_REQUEST_FAILED)
+
+    def test_missing_category_raises_kma_error(self):
+        # T1H(기온)가 빠진 응답은 변환 단계에서 막아야 합니다.
+        items = [{"category": "REH", "obsrValue": "55"}]
+        with mock.patch.object(app.requests, "get", return_value=FakeResponse(make_kma_json(items=items))):
+            values = app.fetch_current_weather("key", 60, 127, self.now)
+        with self.assertRaises(app.KmaError):
+            app.to_weather_payload(values, "서울", self.now, source="kma")
+
+
+class DemoWeatherTest(unittest.TestCase):
+    """인증키가 없을 때 데모 데이터를 쓰는지 확인합니다."""
+
+    def test_no_service_key_returns_demo_source(self):
+        with mock.patch.dict(os.environ, {app.ENV_SERVICE_KEY: ""}):
+            payload = app.get_current_weather()
+        self.assertEqual(payload["source"], "demo")
+        self.assertIn("temperature", payload)
+
+
+if __name__ == "__main__":
+    unittest.main()
