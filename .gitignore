@@ -1,3 +1,8 @@
 __pycache__/
 *.pyc
 .DS_Store
+# SQLite 데이터베이스 파일(기상 기록)은 저장소에 올리지 않습니다.
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

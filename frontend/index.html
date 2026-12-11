@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>myAISky</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <main class="dashboard">
+    <header class="dashboard-header">
+      <div class="dashboard-title">
+        <h1>myAISky</h1>
+        <p>AI Weather &amp; Agent Monitoring Dashboard</p>
+      </div>
+      <span class="status-badge">🟢 24/7 Sandbox Active</span>
+    </header>
+
+    <section class="stat-grid" aria-label="현재 기상 요약">
+      <article class="stat-card">
+        <div class="stat-label">현재 기온</div>
+        <div class="stat-value" id="stat-temperature">--°C</div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-label">습도</div>
+        <div class="stat-value" id="stat-humidity">--%</div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-label">풍속</div>
+        <div class="stat-value" id="stat-wind">-- m/s</div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-label">강수 상태</div>
+        <div class="stat-value" id="stat-condition">--</div>
+      </article>
+    </section>
+
+    <section class="main-grid">
+      <article class="panel">
+        <h2>실시간 기상 데이터 분석 및 온도 트렌드</h2>
+        <p class="panel-note" id="weather-meta">데이터를 불러오는 중입니다.</p>
+        <svg class="trend-chart" id="trend-chart" viewBox="0 0 600 220" role="img" aria-label="온도 트렌드 차트" hidden>
+          <polyline id="trend-line" fill="none" stroke="#C98F2E" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" points=""></polyline>
+          <g id="trend-dots"></g>
+        </svg>
+        <p class="trend-empty" id="trend-empty">동기화를 두 번 이상 하면 온도 추세선이 그려집니다.</p>
+      </article>
+
+      <aside class="agent-panel">
+        <h2>AI 에이전트 실시간 로그</h2>
+        <ol class="agent-log" id="log-list" aria-live="polite"></ol>
+      </aside>
+    </section>
+
+    <section class="control-panel">
+      <h2>수동 제어 패널 (Manual Control Panel)</h2>
+      <div class="control-buttons">
+        <button type="button" class="btn-primary" id="btn-sync">데이터 동기화</button>
+        <button type="button" class="btn-secondary" id="btn-report">리포트 생성</button>
+      </div>
+      <pre class="report-output" id="report-output" hidden></pre>
+    </section>
+
+    <p class="footer-note" id="source-note">데이터 출처: 확인 중</p>
+  </main>
+
+  <script src="/static/js/app.js"></script>
+</body>
+</html>
